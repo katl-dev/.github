@@ -14,11 +14,53 @@ def issue(number, *dependencies, feature=False):
         "closedByPullRequestsReferences": {"nodes": []},
         "milestone": {"title": "next-release"},
         "labels": {"nodes": [{"name": "feature"}] if feature else []},
-        "blockedBy": {"nodes": [{"id": abs(k), "closed": k < 0} for k in dependencies]},
+        "blockedBy": {
+            "nodes": [
+                {
+                    "id": abs(k),
+                    "number": abs(k),
+                    "closed": k < 0,
+                    "stateReason": "COMPLETED" if k < 0 else None,
+                    "repository": {"nameWithOwner": "katl-dev/katl"},
+                }
+                for k in dependencies
+            ]
+        },
     }
 
 
 class FeatureTest(unittest.TestCase):
+    def setUp(self):
+        self.history = self.enterContext(
+            patch.object(sync, "blocked_by", return_value=[])
+        )
+
+    def test_completed_prerequisites_survive_closure_and_reopen(self):
+        root = issue(1, -2, feature=True)
+        closed = issue(2, -3, 4, -5)
+        closed["blockedBy"]["nodes"][-1]["stateReason"] = "NOT_PLANNED"
+        self.history.side_effect = lambda k: {2: closed, 3: issue(3)}[k]["blockedBy"][
+            "nodes"
+        ]
+        with patch.object(sync, "children", return_value=[]):
+            (f,) = sync.features({1: root, 4: issue(4)})
+            self.assertEqual(f.scope, {1})
+            self.assertEqual(f.impact, {})
+            self.assertEqual(
+                sync.memberships([f]),
+                {
+                    1: {"Delivery for": ["katl-1"], "Scope of": ["katl-1"]},
+                    2: {"Delivery for": ["katl-1"]},
+                    3: {"Delivery for": ["katl-1"]},
+                },
+            )
+            (reopened,) = sync.features({1: issue(1, 2, feature=True), 2: issue(2, -3)})
+            self.assertEqual(reopened.impact, {2: 1})
+            self.assertEqual(reopened.completed, {3})
+            self.assertEqual(
+                sync.memberships([reopened])[2]["Blocks feature"], ["katl-1"]
+            )
+
     def test_shared_and_indirect_blockers(self):
         items = {
             1: issue(1, 3, 4, -6, feature=True),
@@ -71,9 +113,6 @@ class FeatureTest(unittest.TestCase):
 
     def test_ready_in_release_or_feature(self):
         root = issue(1, 2, feature=True)
-        root["blockedBy"]["nodes"][0].update(
-            number=2, repository={"nameWithOwner": "katl-dev/katl"}
-        )
         prerequisite = issue(2)
         items = {1: root, 2: prerequisite}
         with patch.object(sync, "children", return_value=[]):
