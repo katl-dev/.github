@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 project = "PVT_kwDOEZx_As4Bxvdy"
 repos = ["katl", "extensions", "extension-template"]
+tracked_repos = {"katl-dev/" + repo for repo in repos}
 today = datetime.now(UTC).date()
 
 
@@ -67,13 +68,29 @@ def pages(path, query, **variables):
         cursor = data["pageInfo"]["endCursor"]
 
 
+dependency_fields = "id number closed stateReason repository{nameWithOwner}"
+
+
+def blocked_by(node):
+    return pages(
+        "node.blockedBy",
+        'node(id:"'
+        + node
+        + '"){...on Issue{blockedBy(first:100,after:$cursor){PAGES nodes{'
+        + dependency_fields
+        + "}}}}",
+    )
+
+
 def sources():
     items = {}
     for repo in repos:
         for kind, fields in [
             (
                 "issues",
-                "blockedBy(first:100){pageInfo{hasNextPage} nodes{id number closed repository{nameWithOwner}}} blocking(first:50){nodes{id closed}} closedByPullRequestsReferences(first:20){nodes{id closed}} assignees(first:1){totalCount}",
+                "blockedBy(first:100){pageInfo{hasNextPage} nodes{"
+                + dependency_fields
+                + "}} blocking(first:50){nodes{id closed}} closedByPullRequestsReferences(first:20){nodes{id closed}} assignees(first:1){totalCount}",
             ),
             (
                 "pullRequests",
@@ -91,14 +108,7 @@ def sources():
             )
             for node in pages("repository." + kind, q):
                 if kind == "issues" and node["blockedBy"]["pageInfo"]["hasNextPage"]:
-                    node["blockedBy"]["nodes"] = list(
-                        pages(
-                            "node.blockedBy",
-                            'node(id:"'
-                            + node["id"]
-                            + '"){...on Issue{blockedBy(first:100,after:$cursor){PAGES nodes{id number closed repository{nameWithOwner}}}}}',
-                        )
-                    )
+                    node["blockedBy"]["nodes"] = list(blocked_by(node["id"]))
                 items[node["id"]] = dict(node, repo=repo)
     scope = "(" + " OR ".join("repo:katl-dev/" + r for r in repos) + ")"
     q = (
@@ -282,6 +292,7 @@ class Feature:
     root: str
     scope: set
     impact: Counter
+    completed: set
 
 
 def children(node):
@@ -298,9 +309,7 @@ def scope_of(issue):
     pending = [issue["id"]]
     while pending:
         for child in children(pending.pop()):
-            if child["repository"]["nameWithOwner"] not in {
-                "katl-dev/" + repo for repo in repos
-            }:
+            if child["repository"]["nameWithOwner"] not in tracked_repos:
                 raise ValueError("Feature sub-issue outside the tracked repositories")
             if child["id"] not in scope and child["subIssues"]["totalCount"]:
                 pending.append(child["id"])
@@ -321,7 +330,36 @@ def scope_of(issue):
     return scope
 
 
+def completed_prerequisites(nodes, items, history):
+    # Open paths already contribute to impact. Walk only completed edges
+    # beyond them so a closed intermediate cannot introduce a live blocker.
+    seen = set()
+    pending = list(nodes)
+    completed = set()
+    while pending:
+        key = pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key in items:
+            links = items[key]["blockedBy"]["nodes"]
+        else:
+            if key not in history:
+                history[key] = list(blocked_by(key))
+            links = history[key]
+        for ref in links:
+            if (
+                ref["closed"]
+                and ref["stateReason"] == "COMPLETED"
+                and ref["repository"]["nameWithOwner"] in tracked_repos
+            ):
+                completed.add(ref["id"])
+                pending.append(ref["id"])
+    return completed
+
+
 def features(items):
+    history = {}
     for key, issue in items.items():
         if "blockedBy" not in issue or not any(
             label["name"] == "feature" for label in issue["labels"]["nodes"]
@@ -334,13 +372,16 @@ def features(items):
         impact = Counter()
         for node in (scope | reachable) & items.keys():
             impact.update(prerequisites(node, items))
-        yield Feature(f"{issue['repo']}-{issue['number']}", key, scope, impact)
+        completed = completed_prerequisites(scope | reachable, items, history)
+        yield Feature(
+            f"{issue['repo']}-{issue['number']}", key, scope, impact, completed
+        )
 
 
 def memberships(features):
     result = {}
     for f in features:
-        for k in f.scope | f.impact.keys():
+        for k in f.scope | f.impact.keys() | f.completed:
             entry = result.setdefault(k, {})
             for field, include in [
                 ("Delivery for", True),
@@ -507,9 +548,7 @@ def changes(states, existing, tracked, membership):
                 )
     for k, it in existing.items():
         content = it["content"]
-        if content["repository"]["nameWithOwner"] not in [
-            "katl-dev/" + r for r in repos
-        ]:
+        if content["repository"]["nameWithOwner"] not in tracked_repos:
             continue
         if k in states or it["isArchived"] or not content["closed"]:
             continue
@@ -604,7 +643,7 @@ def summary(items, existing, version, tracked, states):
 
 Choose **Delivery for** in the filter bar to select a feature. Add `status:Ready` for unclaimed work or `status:Blocked` to see what is waiting.
 
-Scope includes the tracking issue, nested sub-issues and its Planned milestone where applicable. Rankings count distinct open dependents within the feature, including indirect dependents. Shared work appears in every relevant feature.
+Completed prerequisites stay in Done while linked. Only open prerequisites count as blockers. Scope includes the tracking issue, nested sub-issues and its Planned milestone where applicable. Rankings count distinct open dependents within the feature, including indirect dependents. Shared work appears in every relevant feature.
 
 {reports}
 {end}"""
