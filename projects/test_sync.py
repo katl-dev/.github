@@ -1,0 +1,67 @@
+import unittest
+from unittest.mock import patch
+
+import sync
+
+
+def issue(number, *dependencies, feature=False):
+    return {
+        "id": number,
+        "number": number,
+        "repo": "katl",
+        "milestone": {"title": "next-release"},
+        "labels": {"nodes": [{"name": "feature"}] if feature else []},
+        "blockedBy": {"nodes": [{"id": abs(k), "closed": k < 0} for k in dependencies]},
+    }
+
+
+class FeatureTest(unittest.TestCase):
+    def test_shared_and_indirect_blockers(self):
+        items = {
+            1: issue(1, 3, 4, -6, feature=True),
+            2: issue(2, 5, feature=True),
+            3: issue(3, 5),
+            4: issue(4, 5),
+            5: issue(5),
+            7: issue(7, 5),
+        }
+        with patch.object(sync, "children", return_value=[]):
+            first, second = sync.features(items)
+            self.assertEqual(first.impact, {3: 1, 4: 1, 5: 3})
+            self.assertEqual(second.impact, {5: 1})
+            self.assertEqual(
+                sync.memberships([first, second])[5]["Blocks feature"],
+                ["katl-1", "katl-2"],
+            )
+            items[1] = issue(1, -3, -4, feature=True)
+            self.assertEqual(
+                sync.memberships(sync.features(items))[5]["Delivery for"], ["katl-2"]
+            )
+
+    def test_nested_scope_includes_closed_children_and_their_open_siblings(self):
+        def child(k, count):
+            return {
+                "id": k,
+                "subIssues": {"totalCount": count},
+                "repository": {"nameWithOwner": "katl-dev/extensions"},
+            }
+
+        root = issue(1, feature=True)
+        with patch.object(
+            sync,
+            "children",
+            side_effect=lambda k: {1: [child(2, 1)], 2: [child(3, 0)]}[k],
+        ):
+            (f,) = sync.features({1: root, 2: issue(2, 4), 4: issue(4)})
+            self.assertEqual(f.scope, {1, 2, 3})
+            self.assertEqual(f.impact, {4: 1})
+
+    def test_only_planned_milestones_extend_scope(self):
+        root = issue(1, feature=True)
+        with (
+            patch.object(sync, "children", return_value=[]),
+            patch.object(sync, "pages", return_value=[{"id": 8}]),
+        ):
+            self.assertEqual(sync.scope_of(root), {1})
+            root["milestone"] = {"id": "M", "title": "Planned: chrony"}
+            self.assertEqual(sync.scope_of(root), {1, 8})
