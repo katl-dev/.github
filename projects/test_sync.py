@@ -9,6 +9,9 @@ def issue(number, *dependencies, feature=False):
         "id": number,
         "number": number,
         "repo": "katl",
+        "assignees": {"totalCount": 0},
+        "blocking": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": []},
         "milestone": {"title": "next-release"},
         "labels": {"nodes": [{"name": "feature"}] if feature else []},
         "blockedBy": {"nodes": [{"id": abs(k), "closed": k < 0} for k in dependencies]},
@@ -65,3 +68,29 @@ class FeatureTest(unittest.TestCase):
             self.assertEqual(sync.scope_of(root), {1})
             root["milestone"] = {"id": "M", "title": "Planned: chrony"}
             self.assertEqual(sync.scope_of(root), {1, 8})
+
+    def test_ready_in_release_or_feature(self):
+        root = issue(1, 2, feature=True)
+        root["blockedBy"]["nodes"][0].update(
+            number=2, repository={"nameWithOwner": "katl-dev/katl"}
+        )
+        prerequisite = issue(2)
+        items = {1: root, 2: prerequisite}
+        with patch.object(sync, "children", return_value=[]):
+            membership = sync.memberships(sync.features(items))
+
+        self.assertEqual(
+            sync.desired(root, items, {}, "v1", membership)["Status"], "Blocked"
+        )
+        ready = sync.desired(prerequisite, items, {}, "v1", membership)
+        self.assertEqual(ready["Status"], "Ready")
+        self.assertIsNone(ready["Focus"])
+        claimed = sync.desired(
+            prerequisite, items, {"Active role": "Engineer"}, "v1", membership
+        )
+        self.assertEqual(claimed["Status"], "In progress")
+        self.assertEqual(
+            sync.desired(prerequisite, items, ready, "v1", {})["Status"], "Backlog"
+        )
+        release = sync.desired(prerequisite, items, {}, "next-release", {})
+        self.assertEqual((release["Status"], release["Focus"]), ("Ready", "Release"))
