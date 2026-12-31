@@ -4,7 +4,9 @@ Apply the `feature` label to an open tracking issue in katl, extensions or exten
 
 The [project summary](https://github.com/orgs/katl-dev/projects/1) reports closed scope issues separately from open prerequisites. The ranking counts each dependent once per feature, including indirect dependents. A shared prerequisite can appear under multiple tracking issues. The summary flags active issues whose GitHub issue timestamp is more than seven days old. A linked PR may have moved more recently.
 
-Use [Features](https://github.com/orgs/katl-dev/projects/1/views/14), [Feature blockers](https://github.com/orgs/katl-dev/projects/1/views/15), [Available work](https://github.com/orgs/katl-dev/projects/1/views/16) and [Feature delivery](https://github.com/orgs/katl-dev/projects/1/views/17). Filter by the repository and issue number, for example `delivery-for:katl-1943`. Close the root issue or remove its label to stop tracking it. GitHub may close an issue moved to Done, so complete work in its repository.
+Open [Features](https://github.com/orgs/katl-dev/projects/1/views/17) and choose **Delivery for** in the filter bar. For Chrony, use `delivery-for:katl-1943`. Add `status:Ready` for unclaimed work or `status:Blocked` for waiting work. Use `blocks-feature:katl-1943` for the prerequisites themselves.
+
+Ready includes unblocked, unclaimed issues in the current release or any tracked feature. Feature membership leaves release scope unchanged. Assign an issue or set Active role when work starts. A blocking issue or a linked PR can give it a more specific status. Close the root issue or remove its label to stop tracking it. GitHub may close an issue moved to Done, so complete work in its repository.
 
 The Katl project workflow reconciles every ten minutes and on manual dispatch. Only main can use the project-sync environment. It holds PROJECT_CLIENT_ID and PROJECT_PRIVATE_KEY for the private GitHub App. The installation token reads issues and PRs in the three source repositories and writes organization projects. Queue labels are maintained separately.
 

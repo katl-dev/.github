@@ -205,7 +205,7 @@ def pr_state(pr):
     return "In review", "Review"
 
 
-def desired(i, items, old, version):
+def desired(i, items, old, version, membership):
     result = dict.fromkeys(
         ["Waiting on", "Blocking count", "Immediately unblocks", "Blocked by", "Focus"]
     )
@@ -258,7 +258,10 @@ def desired(i, items, old, version):
         elif active or i["assignees"]["totalCount"]:
             state, wait = "In progress", None
         else:
-            state, wait = ("Ready" if scoped else "Backlog"), None
+            state, wait = (
+                ("Ready" if scoped or i["id"] in membership else "Backlog"),
+                None,
+            )
     else:
         prs = [i]
         state, wait = pr_state(i)
@@ -386,7 +389,7 @@ def ensure_options(fields, names):
         )[mutation]["projectV2Field"]
 
 
-def feature_report(f, items, existing, version):
+def feature_report(f, items, existing, states):
     def link(k):
         issue = items[k]
         ref = f"{issue['repo']}#{issue['number']}"
@@ -400,8 +403,8 @@ def feature_report(f, items, existing, version):
     available = []
     stale = []
     for k in candidates:
-        state = desired(items[k], items, current(existing[k]), version)["Status"]
-        if state in ("Backlog", "Ready"):
+        state = states[k]["Status"]
+        if state == "Ready":
             available.append(link(k))
         elif state in ("In progress", "In review", "Merging") and items[k]["updatedAt"][
             :10
@@ -432,7 +435,7 @@ def prerequisites(start, items):
     return seen - {start}
 
 
-def changes(items, existing, version, tracked):
+def changes(states, existing, tracked, membership):
     data = gql(
         '{node(id:"'
         + project
@@ -440,28 +443,27 @@ def changes(items, existing, version, tracked):
     )
     fields = {f["name"]: f for f in data["node"]["fields"]["nodes"] if f}
     ensure_options(fields, {f.name for f in tracked})
-    membership = memberships(tracked)
     ops = []
     stats = Counter()
     for k, item in existing.items():
         old = current(item)
         member = k in membership
-        if k not in items and not member and not old.get("Delivery for"):
+        if k not in states and not member and not old.get("Delivery for"):
             continue
-        if item["isArchived"] and (member or k in items):
+        if item["isArchived"] and (member or k in states):
             ops.append(
                 'unarchiveProjectV2Item(input:{{projectId:"{}",itemId:"{}"}}){{clientMutationId}}'.format(
                     project, item["id"]
                 )
             )
         new = {}
-        if k in items:
-            new = desired(items[k], items, old, version)
+        if k in states:
+            new = states[k].copy()
             stats[new.get("Status", "Merged")] += 1
         if member or old.get("Delivery for"):
             for field in feature_fields:
                 new[field] = sorted(membership.get(k, {}).get(field, [])) or None
-            if k not in items and item["content"]["closed"]:
+            if k not in states and item["content"]["closed"]:
                 for name in (
                     "Blocked by",
                     "Waiting on",
@@ -509,7 +511,7 @@ def changes(items, existing, version, tracked):
             "katl-dev/" + r for r in repos
         ]:
             continue
-        if k in items or it["isArchived"] or not content["closed"]:
+        if k in states or it["isArchived"] or not content["closed"]:
             continue
         if k not in membership and content["closedAt"][:10] < str(
             today - timedelta(days=6)
@@ -525,11 +527,11 @@ def changes(items, existing, version, tracked):
                     project, it["id"], fields["Focus"]["id"]
                 )
             )
-    print(version, stats, "changes", len(ops), flush=True)
+    print(stats, "changes", len(ops), flush=True)
     return ops
 
 
-def summary(items, existing, version, tracked):
+def summary(items, existing, version, tracked, states):
     base = "https://github.com/orgs/katl-dev/projects/1/views/"
     priority, activity, waiting, merges = Counter(), Counter(), Counter(), Counter()
     tops = []
@@ -537,7 +539,7 @@ def summary(items, existing, version, tracked):
         if i.get("mergedAt"):
             merges[i["mergedAt"][:10]] += 1
             continue
-        d = desired(i, items, current(existing[k]), version)
+        d = states[k]
         if d["Focus"] == "Release":
             priority[
                 next(
@@ -574,11 +576,11 @@ def summary(items, existing, version, tracked):
     )
     start = "<!-- katl-summary -->"
     end = "<!-- /katl-summary -->"
-    reports = "\n\n".join(feature_report(f, items, existing, version) for f in tracked)
+    reports = "\n\n".join(feature_report(f, items, existing, states) for f in tracked)
     report = f"""{start}
 ## [Katl delivery]({base}1) · {today} UTC
 
-[Needs me]({base}2) · [Bottlenecks]({base}4) · [Blocked]({base}5) · [Initiatives]({base}7)
+[Needs me]({base}2) · [Current release]({base}3) · [PRs]({base}6) · [Features]({base}17)
 
 **Most direct impact**  {top or "No recorded last prerequisites."}
 
@@ -590,17 +592,17 @@ def summary(items, existing, version, tracked):
 | --- | --- | ---: |
 {chart(activity.most_common())}
 
-| [Blocked issues and PRs]({base}5) | Relative count | {waiting.total()} |
+| Blocked issues and PRs | Relative count | {waiting.total()} |
 | --- | --- | ---: |
 {chart(waiting.most_common())}
 
-| [Merged PRs by day, UTC]({base}8) | Relative count | {merges.total()} |
+| Merged PRs by day, UTC | Relative count | {merges.total()} |
 | --- | --- | ---: |
 {chart([(str(today - timedelta(days=n)), merges[str(today - timedelta(days=n))]) for n in range(6, -1, -1)])}
 
-## Features
+## [Features]({base}17)
 
-[Tracking issues]({base}14) · [Blockers]({base}15) · [Available work]({base}16) · [Delivery]({base}17)
+Choose **Delivery for** in the filter bar to select a feature. Add `status:Ready` for unclaimed work or `status:Blocked` to see what is waiting.
 
 Scope includes the tracking issue, nested sub-issues and its Planned milestone where applicable. Rankings count distinct open dependents within the feature, including indirect dependents. Shared work appears in every relevant feature.
 
@@ -613,26 +615,9 @@ Scope includes the tracking issue, nested sub-issues and its Planned milestone w
     if start in old and end in old:
         new = old.split(start, 1)[0] + report + old.split(end, 1)[1]
     elif not old:
-        new = (
-            report
-            + """
-
-### Reading the project
-
-Overview shows the release and active work. Needs me collects explicit maintainer holds, release blockers and journey gaps. Delivery follows the queue labels. Recently shipped covers seven UTC dates. The release is the latest open version milestone in Katl, falling back to next-release.
-
-Bottlenecks ranks open prerequisites by how many issues in the three linked repositories would lose their last recorded blocker. Blocking count includes all open direct dependents. Blocked by lists the outstanding issue numbers. Open the issue's Relationships panel to follow the chain. Parent issues track scope independently of dependencies.
-
-Use Active role to record work before a PR exists and clear it at hand-off or when work stops. Started records the first observed claim or PR creation date. Status, Focus, Waiting on and dependency fields are calculated. An unassigned issue without a claim or linked PR has no visible activity. Ready means dependency-free within release scope.
-
-The maintainer's user timer refreshes the project every ten minutes while the host is running. Closed items age out after seven UTC dates. GitHub's built-in workflow can close an issue if you move it to Done, so close work through the repository."""
-        )
+        new = report
     else:
         return
-    new = new.replace(
-        "The maintainer's user timer refreshes the project every ten minutes while the host is running. Closed items age out after seven UTC dates.",
-        "GitHub Actions schedules a refresh every ten minutes. Closed issues in active feature scope remain visible. Other closed items age out after seven UTC dates.",
-    )
     if new != old:
         gql(
             "mutation($i:UpdateProjectV2Input!){updateProjectV2(input:$i){clientMutationId}}",
@@ -644,14 +629,19 @@ def main():
     items = sources()
     existing = inventory()
     tracked = sorted(features(items), key=lambda f: f.name)
-    required = set(items) | memberships(tracked).keys()
+    membership = memberships(tracked)
+    required = set(items) | membership.keys()
     if required - set(existing):
         add(required, existing)
         existing = inventory()
     version = release()
-    ops = changes(items, existing, version, tracked)
+    states = {
+        k: desired(i, items, current(existing[k]), version, membership)
+        for k, i in items.items()
+    }
+    ops = changes(states, existing, tracked, membership)
     batch(ops)
-    summary(items, existing, version, tracked)
+    summary(items, existing, version, tracked, states)
 
 
 if __name__ == "__main__":
