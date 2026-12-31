@@ -1,0 +1,50 @@
+name: Katl project
+on:
+  schedule:
+    - cron: '4,14,24,34,44,54 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [projects/**, .github/workflows/project.yml]
+  pull_request:
+    paths: [projects/**, .github/workflows/project.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s projects
+
+  reconcile:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    environment: project-sync
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency:
+      group: katl-project-sync
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.PROJECT_CLIENT_ID }}
+          private-key: ${{ secrets.PROJECT_PRIVATE_KEY }}
+          owner: katl-dev
+          repositories: katl,extensions,extension-template
+          permission-issues: read
+          permission-pull-requests: read
+          permission-organization-projects: write
+      - run: python3 -u projects/sync.py
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
